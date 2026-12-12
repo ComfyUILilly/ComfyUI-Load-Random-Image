@@ -11,6 +11,10 @@ import hashlib
 import os
 import random
 import re
+import json
+import tempfile
+import threading
+from contextlib import contextmanager
 from typing import Iterable
 
 import numpy as np
@@ -21,6 +25,110 @@ try:
     import folder_paths
 except ImportError:  # Allows importing the module for static checks outside ComfyUI.
     folder_paths = None
+
+
+
+_HISTORY_PROCESS_LOCK = threading.RLock()
+
+
+def _history_storage_paths():
+    """Return persistent history and lock paths inside ComfyUI's user directory."""
+    storage_root = None
+    if folder_paths is not None:
+        try:
+            get_user_directory = getattr(folder_paths, "get_user_directory", None)
+            if callable(get_user_directory):
+                user_root = get_user_directory()
+                if user_root:
+                    storage_root = os.path.join(
+                        user_root, "default", "comfyui-load-random-image"
+                    )
+        except Exception as exc:
+            print(f"[Load Random Image] Could not resolve ComfyUI user directory: {exc}")
+
+        if storage_root is None:
+            base_path = getattr(folder_paths, "base_path", None)
+            if base_path:
+                storage_root = os.path.join(
+                    base_path, "user", "default", "comfyui-load-random-image"
+                )
+
+    if storage_root is None:
+        storage_root = os.path.join(os.path.dirname(__file__), "data")
+
+    return (
+        os.path.join(storage_root, "selection_history.json"),
+        os.path.join(storage_root, "selection_history.lock"),
+    )
+
+
+@contextmanager
+def _history_file_lock(lock_path):
+    """Serialize history updates between threads and separate ComfyUI processes."""
+    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+    with _HISTORY_PROCESS_LOCK:
+        with open(lock_path, "a+b") as lock_file:
+            if os.name == "nt":
+                import msvcrt
+
+                lock_file.seek(0, os.SEEK_END)
+                if lock_file.tell() == 0:
+                    lock_file.write(bytes([0]))
+                    lock_file.flush()
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+
+            try:
+                yield
+            finally:
+                if os.name == "nt":
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _selection_scope_key(folder_path, filename_optional, search_subfolders):
+    """Give each configured folder/pattern search scope its own shuffle bag."""
+    roots = []
+    for line in folder_path.splitlines():
+        roots.extend(part.strip() for part in line.split("|") if part.strip())
+    normalized_roots = [
+        os.path.normcase(os.path.realpath(os.path.expanduser(part)))
+        for part in roots
+    ]
+    payload = {
+        "roots": sorted(set(normalized_roots)),
+        "filename_optional": filename_optional or "",
+        "search_subfolders": bool(search_subfolders),
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _write_history_atomically(history_path, history):
+    """Write JSON safely so an interrupted shutdown cannot leave a partial file."""
+    directory = os.path.dirname(history_path)
+    os.makedirs(directory, exist_ok=True)
+    file_descriptor, temporary_path = tempfile.mkstemp(
+        prefix="selection_history_", suffix=".tmp", dir=directory
+    )
+    try:
+        with os.fdopen(file_descriptor, "w", encoding="utf-8") as history_file:
+            json.dump(history, history_file, ensure_ascii=False, indent=2)
+            history_file.flush()
+            os.fsync(history_file.fileno())
+        os.replace(temporary_path, history_path)
+    finally:
+        if os.path.exists(temporary_path):
+            try:
+                os.remove(temporary_path)
+            except OSError:
+                pass
 
 
 class LoadRandomImageSokes:
@@ -52,6 +160,7 @@ class LoadRandomImageSokes:
                 "seed": ("INT", {"default": 0, "min": 0, "max": 0xFFFFFFFFFFFFFFFF}),
                 "sort": ("BOOLEAN", {"default": False}),
                 "export_with_alpha": ("BOOLEAN", {"default": False}),
+                "avoid_duplicates": ("BOOLEAN", {"default": False, "tooltip": "Do not reuse images until the folder shuffle bag is exhausted. History is saved between restarts."}),
             }
         }
 
@@ -180,6 +289,126 @@ class LoadRandomImageSokes:
                 print(f"[Load Random Image] Preview failed for '{os.path.basename(paths[index])}': {exc}")
         return preview_items
 
+
+    def _select_without_replacement(
+        self,
+        selection_pool,
+        folder_path,
+        filename_optional,
+        search_subfolders,
+        n_images,
+        seed,
+    ):
+        """Select from a persistent per-folder shuffle bag without repeating paths."""
+        path_by_id = {}
+        for path in selection_pool:
+            path_id = os.path.normcase(os.path.realpath(path))
+            path_by_id.setdefault(path_id, path)
+
+        all_ids = sorted(path_by_id)
+        target_count = min(int(n_images), len(all_ids))
+        if target_count <= 0:
+            return []
+
+        all_id_set = set(all_ids)
+        scope_key = _selection_scope_key(
+            folder_path, filename_optional, search_subfolders
+        )
+        history_path, lock_path = _history_storage_paths()
+
+        with _history_file_lock(lock_path):
+            try:
+                with open(history_path, "r", encoding="utf-8") as history_file:
+                    history = json.load(history_file)
+            except FileNotFoundError:
+                history = {"version": 1, "pools": {}}
+            except json.JSONDecodeError as exc:
+                print(
+                    "[Load Random Image] Selection history JSON is invalid; "
+                    f"starting with an empty history: {exc}"
+                )
+                history = {"version": 1, "pools": {}}
+
+            if not isinstance(history, dict) or not isinstance(history.get("pools"), dict):
+                history = {"version": 1, "pools": {}}
+
+            pool_state = history["pools"].get(scope_key, {})
+            if not isinstance(pool_state, dict):
+                pool_state = {}
+
+            previous_images = set(pool_state.get("images", []))
+            cycle = max(0, int(pool_state.get("cycle", 0) or 0))
+            last_selected = pool_state.get("last_selected")
+            if last_selected not in all_id_set:
+                last_selected = None
+
+            # Keep the remaining order from the current cycle, remove deleted files,
+            # and append newly discovered files as fresh entries in this cycle.
+            remaining = []
+            seen_remaining = set()
+            for path_id in pool_state.get("remaining", []):
+                if path_id in all_id_set and path_id not in seen_remaining:
+                    remaining.append(path_id)
+                    seen_remaining.add(path_id)
+
+            new_ids = all_id_set - previous_images
+            if new_ids:
+                new_entries = sorted(new_ids)
+                random.Random(f"{seed}:{scope_key}:{cycle}:new").shuffle(new_entries)
+                remaining.extend(new_entries)
+
+            def make_new_cycle(excluded_ids=()):
+                candidates = [path_id for path_id in all_ids if path_id not in excluded_ids]
+                random.Random(f"{seed}:{scope_key}:{cycle}").shuffle(candidates)
+                # Avoid an immediate repeat when a new cycle starts on a later queue run.
+                if (
+                    not excluded_ids
+                    and last_selected in candidates
+                    and len(candidates) > 1
+                    and candidates[0] == last_selected
+                ):
+                    candidates[0], candidates[1] = candidates[1], candidates[0]
+                return candidates
+
+            if not pool_state and not remaining:
+                remaining = make_new_cycle()
+
+            selected_ids = []
+            while len(selected_ids) < target_count:
+                if not remaining:
+                    cycle += 1
+                    # If this request crosses a cycle boundary, don't return the same
+                    # image twice in this one output batch.
+                    remaining = make_new_cycle(set(selected_ids))
+
+                if not remaining:
+                    break
+
+                selected_id = remaining.pop(0)
+                selected_ids.append(selected_id)
+                last_selected = selected_id
+
+            if not selected_ids:
+                raise ValueError("No unused images could be selected.")
+
+            history["version"] = 1
+            history["pools"][scope_key] = {
+                "images": all_ids,
+                "remaining": remaining,
+                "cycle": cycle,
+                "last_selected": last_selected,
+            }
+
+            try:
+                _write_history_atomically(history_path, history)
+            except OSError as exc:
+                raise RuntimeError(
+                    "Could not save duplicate-prevention history to "
+                    f"'{history_path}': {exc}"
+                ) from exc
+
+        return [path_by_id[path_id] for path_id in selected_ids]
+
     def load_image_or_file(
         self,
         folder_path,
@@ -189,6 +418,7 @@ class LoadRandomImageSokes:
         seed,
         sort,
         export_with_alpha,
+        avoid_duplicates=False,
     ):
         if not folder_path or not folder_path.strip():
             print("[Load Random Image] folder_path is empty; returning a black placeholder image.")
@@ -224,11 +454,20 @@ class LoadRandomImageSokes:
 
         if get_last:
             selected_paths = [selection_pool[-1]]
+        elif avoid_duplicates and n_images > 0 and not sort:
+            selected_paths = self._select_without_replacement(
+                selection_pool,
+                folder_path,
+                filename_optional,
+                search_subfolders,
+                n_images,
+                seed,
+            )
         else:
             actual_count = min(n_images, available_count) if n_images > 0 else available_count
             if actual_count == 0:
                 raise ValueError("Zero images to load after filtering valid images.")
-            if n_images > 0 and actual_count < n_images:
+            if actual_count < n_images and n_images > 0:
                 print(
                     f"[Load Random Image] Requested {n_images} images, "
                     f"but only {available_count} are available; loading {actual_count}."
@@ -314,7 +553,13 @@ class LoadRandomImageSokes:
         seed,
         sort,
         export_with_alpha,
+        avoid_duplicates=False,
     ):
+        if avoid_duplicates and n_images > 0 and not sort:
+            # NaN is intentionally never equal to itself, forcing ComfyUI to
+            # execute this node again even when its widgets have not changed.
+            return float("NaN")
+
         if not folder_path or not folder_path.strip():
             return f"empty_{seed}"
 
@@ -340,6 +585,7 @@ class LoadRandomImageSokes:
             sort,
             export_with_alpha,
             filename_optional,
+            avoid_duplicates,
         )
         hasher.update(repr(parameters).encode("utf-8"))
         return hasher.hexdigest()
