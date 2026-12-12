@@ -7,12 +7,13 @@ A standalone ComfyUI custom-node package containing only **Load Random Image | s
 - Load one or more images from one or more folders.
 - Accept multiple roots separated by a newline or `|`.
 - Accept direct image paths and glob patterns in `filename_optional`.
-- Optionally search subfolders.
+- Optionally search inside subfolders.
 - Select a deterministic random batch using `seed`.
 - Sort naturally by filename; with sorting enabled, a positive seed selects the starting position.
 - Set `n_images` to `-1` to load only the naturally last-sorted image, or `0` to load all matches.
 - Optionally preserve alpha as RGBA output.
 - Return the image batch, alpha mask batch, and absolute source paths.
+- Optionally prevent repeated random selections with a persistent shuffle bag.
 
 ## Installation
 
@@ -20,7 +21,7 @@ A standalone ComfyUI custom-node package containing only **Load Random Image | s
 2. Restart ComfyUI.
 3. Find **Load Random Image 🦬** under **Sokes 🦬/Loaders**.
 
-No additional Python packages are listed because the node uses the same core packages already used by ComfyUI: PyTorch, NumPy, and Pillow.
+No additional Python packages are listed because the node uses core packages already supplied by ComfyUI: PyTorch, NumPy, and Pillow.
 
 ## Inputs
 
@@ -33,6 +34,23 @@ No additional Python packages are listed because the node uses the same core pac
 | `seed` | Reproducible selection seed. |
 | `sort` | Sort by natural filename order instead of random order. |
 | `export_with_alpha` | Output RGBA when at least one selected image has alpha. |
+| `avoid_duplicates` | When enabled, random mode does not reuse a path until the current shuffle bag is exhausted. Defaults to off. |
+
+### Duplicate prevention
+
+Enable **avoid_duplicates** to use a persistent shuffle bag for random selection (`n_images > 0` and `sort = false`).
+
+- A selected image is removed from that folder scope's remaining bag.
+- The bag is saved to `ComfyUI/user/default/comfyui-load-random-image/selection_history.json`, so the history survives ComfyUI restarts.
+- Each configured folder/pattern search scope has its own history. Separate folder paths do not consume each other's selections.
+- When the bag is exhausted, it is shuffled again for a new cycle. The node avoids repeating the last image immediately when there is more than one candidate.
+- If one request reaches the end of a cycle, the node can continue into the next cycle to fill the requested batch, without returning the same path twice in that batch.
+- If only one image matches, repeating it on later executions is unavoidable.
+- ComfyUI caching is bypassed while this option is active in random mode, so an unchanged workflow still selects a new image on each queue execution.
+
+The option intentionally does not change the existing behavior of `n_images = -1`, `n_images = 0`, or `sort = true`.
+
+To reset the history manually, stop ComfyUI and delete `selection_history.json` (and the accompanying `selection_history.lock`) from the directory above. The file will be recreated automatically.
 
 ## Outputs
 

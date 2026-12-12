@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0
+
+- Added an optional duplicate-prevention shuffle bag for random image selection.
+- Persisted per-folder/pattern selection history in ComfyUI's user directory.
+- Added thread and process locking plus atomic JSON writes to protect concurrent executions.
+- Forced node re-execution while duplicate prevention is active so ComfyUI's cache does not reuse a previous image.
+- Kept the existing `n_images = -1`, `n_images = 0`, and sorted-selection behavior unchanged.
+
 ## 1.0.0
 
 - Extracted only `Load Random Image | sokes 🦬` into an independent ComfyUI custom-node package.

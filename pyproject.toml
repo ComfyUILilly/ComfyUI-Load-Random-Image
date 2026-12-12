@@ -1,10 +1,10 @@
 [project]
 name = "comfyui-load-random-image"
-version = "1.0.0"
+version = "1.1.0"
 description = "Standalone ComfyUI Load Random Image node, extracted from ComfyUI-Sokes-Nodes"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { file = "LICENSE" }
 
 [project.urls]
-Source = "https://github.com/m-sokes/ComfyUI-Sokes-Nodes"
+Source = "https://github.com/ComfyUILilly/ComfyUI-Load-Random-Image"
