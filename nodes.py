@@ -1,4 +1,4 @@
-"""Standalone implementation of the Load Random Image | sokes 🦬 node.
+"""Standalone implementation of the Load Random Image | sokes node.
 
 Originally extracted from ComfyUI-Sokes-Nodes by Mike Sokol.
 See LICENSE and NOTICE.md for attribution and license information.
@@ -145,7 +145,7 @@ class LoadRandomImageSokes:
     """Load one or more images from paths, folders, and glob patterns."""
 
     IMG_EXTENSIONS = (".png", ".jpg", ".jpeg", ".bmp", ".webp")
-    CATEGORY = "Sokes 🦬/Loaders"
+    CATEGORY = "lilly"
     RETURN_TYPES = ("IMAGE", "MASK", "LIST")
     RETURN_NAMES = ("image", "mask", "image_path")
     FUNCTION = "load_image_or_file"
@@ -602,9 +602,9 @@ class LoadRandomImageSokes:
 
 
 NODE_CLASS_MAPPINGS = {
-    "Load Random Image | sokes 🦬": LoadRandomImageSokes,
+    "Load Random Image | lilly": LoadRandomImageSokes,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "Load Random Image | sokes 🦬": "Load Random Image 🦬",
+    "Load Random Image | lilly": "Load Random Image lilly",
 }
