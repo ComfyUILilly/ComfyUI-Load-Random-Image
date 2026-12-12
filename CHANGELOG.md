@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.1
+
+- Store selection history in ComfyUI's private system-user directory when supported, with a compatibility fallback for older ComfyUI versions.
+
 ## 1.1.0
 
 - Added an optional duplicate-prevention shuffle bag for random image selection.

@@ -41,7 +41,7 @@ No additional Python packages are listed because the node uses core packages alr
 Enable **avoid_duplicates** to use a persistent shuffle bag for random selection (`n_images > 0` and `sort = false`).
 
 - A selected image is removed from that folder scope's remaining bag.
-- The bag is saved to `ComfyUI/user/default/comfyui-load-random-image/selection_history.json`, so the history survives ComfyUI restarts.
+- The bag is saved persistently across ComfyUI restarts. Newer ComfyUI versions use the private `ComfyUI/user/__load_random_image/selection_history.json` system-user directory; older versions fall back to `ComfyUI/user/default/comfyui-load-random-image/selection_history.json`.
 - Each configured folder/pattern search scope has its own history. Separate folder paths do not consume each other's selections.
 - When the bag is exhausted, it is shuffled again for a new cycle. The node avoids repeating the last image immediately when there is more than one candidate.
 - If one request reaches the end of a cycle, the node can continue into the next cycle to fill the requested batch, without returning the same path twice in that batch.
@@ -50,7 +50,7 @@ Enable **avoid_duplicates** to use a persistent shuffle bag for random selection
 
 The option intentionally does not change the existing behavior of `n_images = -1`, `n_images = 0`, or `sort = true`.
 
-To reset the history manually, stop ComfyUI and delete `selection_history.json` (and the accompanying `selection_history.lock`) from the directory above. The file will be recreated automatically.
+To reset the history manually, stop ComfyUI and delete `selection_history.json` (and the accompanying `selection_history.lock`) from the active history directory. The file will be recreated automatically.
 
 ## Outputs
 

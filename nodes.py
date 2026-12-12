@@ -36,15 +36,25 @@ def _history_storage_paths():
     storage_root = None
     if folder_paths is not None:
         try:
-            get_user_directory = getattr(folder_paths, "get_user_directory", None)
-            if callable(get_user_directory):
-                user_root = get_user_directory()
-                if user_root:
-                    storage_root = os.path.join(
-                        user_root, "default", "comfyui-load-random-image"
-                    )
+            get_system_user_directory = getattr(
+                folder_paths, "get_system_user_directory", None
+            )
+            if callable(get_system_user_directory):
+                storage_root = get_system_user_directory("load_random_image")
         except Exception as exc:
-            print(f"[Load Random Image] Could not resolve ComfyUI user directory: {exc}")
+            print(f"[Load Random Image] Could not resolve ComfyUI system user directory: {exc}")
+
+        if storage_root is None:
+            try:
+                get_user_directory = getattr(folder_paths, "get_user_directory", None)
+                if callable(get_user_directory):
+                    user_root = get_user_directory()
+                    if user_root:
+                        storage_root = os.path.join(
+                            user_root, "default", "comfyui-load-random-image"
+                        )
+            except Exception as exc:
+                print(f"[Load Random Image] Could not resolve ComfyUI user directory: {exc}")
 
         if storage_root is None:
             base_path = getattr(folder_paths, "base_path", None)
