@@ -12,8 +12,9 @@ A standalone ComfyUI custom-node package containing only **Load Random Image | s
 - Sort naturally by filename; with sorting enabled, a positive seed selects the starting position.
 - Set `n_images` to `-1` to load only the naturally last-sorted image, or `0` to load all matches.
 - Optionally preserve alpha as RGBA output.
-- Return the image batch, alpha mask batch, and absolute source paths.
+- Return the image batch, alpha mask batch, and absolute paths to successfully loaded files (destination paths when files were moved).
 - Optionally prevent repeated random selections with a persistent shuffle bag.
+- Optionally move successfully loaded source images into a configured destination folder.
 
 ## Installation
 
@@ -35,6 +36,8 @@ No additional Python packages are listed because the node uses core packages alr
 | `sort` | Sort by natural filename order instead of random order. |
 | `export_with_alpha` | Output RGBA when at least one selected image has alpha. |
 | `avoid_duplicates` | When enabled, random mode does not reuse a path until the current shuffle bag is exhausted. Defaults to off. |
+| `move_used_images` | Move successfully loaded source image files after the output batch has been created. Defaults to off. |
+| `move_destination` | Destination folder for moved images. Required only when `move_used_images` is enabled. Relative paths are resolved from the ComfyUI working directory; an absolute path is recommended. |
 
 ### Duplicate prevention
 
@@ -52,11 +55,21 @@ The option intentionally does not change the existing behavior of `n_images = -1
 
 To reset the history manually, stop ComfyUI and delete `selection_history.json` (and the accompanying `selection_history.lock`) from the active history directory. The file will be recreated automatically.
 
+### Move used images
+
+Enable **move_used_images** and set **move_destination** to move files after they have been loaded successfully and the output batch has been assembled. The node does not move invalid images, images that failed to load, or files when batch assembly fails. The move happens after the image tensors are in memory, so the `image` and `mask` outputs remain valid. The `image_path` output contains the new destination paths for files that were moved.
+
+- The destination folder is created automatically when needed.
+- Existing files are never overwritten. If a filename already exists, the node adds a suffix such as `_001` before the extension.
+- A move failure is logged and the image remains usable; its original path is returned for that item.
+- If the destination is inside a scanned source folder, it is excluded from recursive discovery so moved images are not selected again.
+- Leave **move_used_images** disabled to preserve the original files and behavior.
+
 ## Outputs
 
 - `image`: ComfyUI `IMAGE` batch.
 - `mask`: Alpha mask batch; opaque images receive a fully white mask.
-- `image_path`: List of absolute paths for the images that were loaded successfully.
+- `image_path`: List of absolute paths for the images that were loaded successfully; moved files use their destination paths.
 
 All selected images in one batch must have matching dimensions. The node reports a clear error if PyTorch cannot concatenate different image sizes.
 
