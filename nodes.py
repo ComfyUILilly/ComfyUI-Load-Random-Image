@@ -11,6 +11,7 @@ import hashlib
 import os
 import random
 import re
+import shutil
 import json
 import tempfile
 import threading
@@ -171,6 +172,8 @@ class LoadRandomImageSokes:
                 "sort": ("BOOLEAN", {"default": False}),
                 "export_with_alpha": ("BOOLEAN", {"default": False}),
                 "avoid_duplicates": ("BOOLEAN", {"default": False, "tooltip": "Do not reuse images until the folder shuffle bag is exhausted. History is saved between restarts."}),
+                "move_used_images": ("BOOLEAN", {"default": False, "tooltip": "Move successfully loaded source images to the destination folder after the batch is assembled."}),
+                "move_destination": ("STRING", {"default": "", "multiline": False, "tooltip": "Destination folder for successfully loaded images. Used only when move_used_images is enabled."}),
             }
         }
 
@@ -276,6 +279,74 @@ class LoadRandomImageSokes:
             int(part) if part.isdigit() else part.lower()
             for part in re.split(r"([0-9]+)", os.path.basename(path))
         ]
+
+    @staticmethod
+    def _move_loaded_images(paths: list[str], destination: str) -> list[str]:
+        """Move successfully loaded source files into a destination folder.
+
+        Existing destination files are never overwritten. Name collisions receive
+        an incrementing suffix, and files already inside the destination tree
+        are left in place.
+        """
+        destination = os.path.abspath(
+            os.path.expandvars(os.path.expanduser(destination.strip()))
+        )
+        try:
+            os.makedirs(destination, exist_ok=True)
+        except OSError as exc:
+            raise RuntimeError(
+                f"Could not create image move destination '{destination}': {exc}"
+            ) from exc
+
+        destination_real = os.path.normcase(os.path.realpath(destination))
+        moved_paths: list[str] = []
+
+        for source_path in paths:
+            source_path = os.path.normpath(os.path.abspath(source_path))
+            source_parent_real = os.path.normcase(
+                os.path.realpath(os.path.dirname(source_path))
+            )
+
+            try:
+                already_in_destination = (
+                    os.path.commonpath([source_parent_real, destination_real])
+                    == destination_real
+                )
+            except ValueError:
+                # Different drives on Windows are not in the same directory tree.
+                already_in_destination = False
+
+            if already_in_destination:
+                moved_paths.append(source_path)
+                continue
+
+            filename = os.path.basename(source_path)
+            stem, extension = os.path.splitext(filename)
+            target_path = os.path.join(destination, filename)
+            suffix = 1
+            while os.path.exists(target_path):
+                target_path = os.path.join(
+                    destination, f"{stem}_{suffix:03d}{extension}"
+                )
+                suffix += 1
+
+            try:
+                shutil.move(source_path, target_path)
+                target_path = os.path.normpath(os.path.abspath(target_path))
+                moved_paths.append(target_path)
+                print(
+                    "[Load Random Image] Moved used image: "
+                    f"'{source_path}' -> '{target_path}'"
+                )
+            except OSError as exc:
+                # Keep the loaded image usable even if the optional file move fails.
+                print(
+                    "[Load Random Image] Could not move used image "
+                    f"'{source_path}' to '{target_path}': {exc}"
+                )
+                moved_paths.append(source_path)
+
+        return moved_paths
 
     def _make_preview(self, images: Iterable[Image.Image], paths: list[str]) -> list[dict]:
         preview_items: list[dict] = []
@@ -429,12 +500,20 @@ class LoadRandomImageSokes:
         sort,
         export_with_alpha,
         avoid_duplicates=False,
+        move_used_images=False,
+        move_destination="",
     ):
         if not folder_path or not folder_path.strip():
             print("[Load Random Image] folder_path is empty; returning a black placeholder image.")
             black_image = torch.zeros((1, 64, 64, 3), dtype=torch.float32)
             white_mask = torch.ones((1, 64, 64), dtype=torch.float32)
             return (black_image, white_mask, [""])
+
+        if move_used_images and not move_destination.strip():
+            raise ValueError(
+                "move_used_images is enabled, but move_destination is empty. "
+                "Set a destination folder or disable move_used_images."
+            )
 
         found_paths = self._get_all_matching_images(
             folder_path, filename_optional, search_subfolders
@@ -550,6 +629,9 @@ class LoadRandomImageSokes:
                 "Use a folder containing images with matching dimensions."
             ) from exc
 
+        if move_used_images:
+            loaded_paths = self._move_loaded_images(loaded_paths, move_destination)
+
         ui_images = self._make_preview(preview_images, loaded_paths)
         return {"ui": {"images": ui_images}, "result": (image_batch, mask_batch, loaded_paths)}
 
@@ -596,6 +678,8 @@ class LoadRandomImageSokes:
             export_with_alpha,
             filename_optional,
             avoid_duplicates,
+            move_used_images,
+            move_destination,
         )
         hasher.update(repr(parameters).encode("utf-8"))
         return hasher.hexdigest()
