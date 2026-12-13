@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0
+
+- Added an option to move successfully loaded source images into a configured destination folder.
+- Return destination paths for moved images and avoid overwriting files with colliding names.
+- Exclude a nested move destination from recursive source discovery to prevent reusing moved images.
+- Keep moving disabled by default; existing workflows retain their original file-handling behavior.
+
+
 ## 1.1.1
 
 - Store selection history in ComfyUI's private system-user directory when supported, with a compatibility fallback for older ComfyUI versions.
