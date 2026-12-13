@@ -206,8 +206,55 @@ class LoadRandomImageSokes:
                     found.append(os.path.normpath(os.path.abspath(candidate)))
         return found
 
+    @staticmethod
+    def _get_move_excluded_directory(
+        folder_path: str, move_used_images: bool, move_destination: str
+    ) -> str | None:
+        """Exclude a nested move destination from its own recursive source scan."""
+        if not move_used_images or not move_destination or not move_destination.strip():
+            return None
+
+        destination = os.path.normcase(
+            os.path.realpath(
+                os.path.abspath(
+                    os.path.expandvars(os.path.expanduser(move_destination.strip()))
+                )
+            )
+        )
+        roots = [
+            part.strip()
+            for line in folder_path.splitlines()
+            for part in line.split("|")
+            if part.strip()
+        ]
+
+        for root in roots:
+            root = os.path.abspath(os.path.expanduser(root))
+            if os.path.isfile(root):
+                root = os.path.dirname(root)
+            elif not os.path.isdir(root):
+                continue
+
+            root_real = os.path.normcase(os.path.realpath(root))
+            try:
+                is_nested_destination = (
+                    destination != root_real
+                    and os.path.commonpath([destination, root_real]) == root_real
+                )
+            except ValueError:
+                is_nested_destination = False
+
+            if is_nested_destination:
+                return destination
+
+        return None
+
     def _get_all_matching_images(
-        self, folder_path: str, filename_optional: str, search_subfolders: bool
+        self,
+        folder_path: str,
+        filename_optional: str,
+        search_subfolders: bool,
+        exclude_directory: str | None = None,
     ) -> list[str]:
         """Resolve newline/pipe-separated roots, direct files, directories, and glob patterns."""
         image_paths: list[str] = []
@@ -235,6 +282,23 @@ class LoadRandomImageSokes:
                     image_paths.extend(
                         self._find_images_in_directory(absolute_match, search_subfolders)
                     )
+
+        if exclude_directory:
+            excluded_real = os.path.normcase(os.path.realpath(exclude_directory))
+            filtered_paths = []
+            for path in image_paths:
+                try:
+                    is_excluded = (
+                        os.path.commonpath(
+                            [os.path.normcase(os.path.realpath(path)), excluded_real]
+                        )
+                        == excluded_real
+                    )
+                except ValueError:
+                    is_excluded = False
+                if not is_excluded:
+                    filtered_paths.append(path)
+            image_paths = filtered_paths
 
         return image_paths
 
@@ -515,8 +579,14 @@ class LoadRandomImageSokes:
                 "Set a destination folder or disable move_used_images."
             )
 
+        excluded_directory = self._get_move_excluded_directory(
+            folder_path, move_used_images, move_destination
+        )
         found_paths = self._get_all_matching_images(
-            folder_path, filename_optional, search_subfolders
+            folder_path,
+            filename_optional,
+            search_subfolders,
+            excluded_directory,
         )
         valid_paths: set[str] = set()
         for path in sorted(set(found_paths)):
@@ -646,6 +716,8 @@ class LoadRandomImageSokes:
         sort,
         export_with_alpha,
         avoid_duplicates=False,
+        move_used_images=False,
+        move_destination="",
     ):
         if avoid_duplicates and n_images > 0 and not sort:
             # NaN is intentionally never equal to itself, forcing ComfyUI to
@@ -656,8 +728,14 @@ class LoadRandomImageSokes:
             return f"empty_{seed}"
 
         instance = cls()
+        excluded_directory = cls._get_move_excluded_directory(
+            folder_path, move_used_images, move_destination
+        )
         paths = instance._get_all_matching_images(
-            folder_path, filename_optional, search_subfolders
+            folder_path,
+            filename_optional,
+            search_subfolders,
+            excluded_directory,
         )
         if not paths:
             return f"no_files_{folder_path}_{filename_optional}_{search_subfolders}"
